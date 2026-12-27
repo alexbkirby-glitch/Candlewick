@@ -1,0 +1,9 @@
+{
+  "name": "candlewick",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A small, safe part of Python for writing practice trading bots, with an honest backtest around it",
+  "type": "module",
+  "main": "engine.js",
+  "license": "Apache-2.0"
+}
