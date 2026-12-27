@@ -126,7 +126,7 @@ export function parse(src) {
       const { line } = T[i];
       n += 1; if (n > 60) throw new BotError('Too many things in a row here. Split it up.', line);
       if (at('.')) { i += 1; a = { k: 'attr', a, n: eat('name', 'A name belongs after the dot.').v, line }; }
-      else if (at('(')) { i += 1; a = { k: 'call', f: a, args: list(')', expr), line }; }
+      else if (at('(')) { i += 1; if (a.k === 'attr') a.called = true; a = { k: 'call', f: a, args: list(')', expr), line }; }
       else if (at('[')) {
         i += 1; const from = at(':') ? null : expr();
         if (at(':')) { i += 1; const to = at(']') ? null : expr(); if (at(':')) throw new BotError('A step inside [ : : ] is not part of this language.', line); eat(']'); a = { k: 'slice', a, from, to, line }; } else { eat(']'); a = { k: 'place', a, x: from, line }; }
@@ -185,8 +185,8 @@ export function parse(src) {
       if (!['name', 'attr', 'place'].includes(a.k)) throw new BotError('I can’t store a value in that.', line);
       i += 1; let v = expr();
       if (at('=')) throw new BotError('Store one value at a time.', line);
-      if (m) v = { k: 'math', o: m[1], a, b: v, line };
-      eat('NL', at(',') ? 'Store one value at a time.' : undefined); return { k: 'store', a, v, line };
+      if (m && a.k === 'name') v = { k: 'math', o: m[1], a, b: v, line };
+      eat('NL', at(',') ? 'Store one value at a time.' : undefined); return { k: 'store', a, v, o: m && a.k !== 'name' ? m[1] : null, line };
     }
     if (at(',')) throw new BotError('Store one value at a time.', line);
     if (at(':')) throw new BotError('Leave out the type hint after ":".', line);
@@ -198,22 +198,22 @@ export function parse(src) {
 
 const kind = x => (x === null || x === undefined ? 'None' : typeof x === 'number' ? 'a number' : typeof x === 'boolean' ? 'True or False' : typeof x === 'string' ? 'text' : Array.isArray(x) ? 'a list' : typeof x === 'function' ? 'a function (did you forget the brackets?)' : 'something that is not a number');
 export const num = (x, line = 0) => { if (typeof x === 'number') return x; if (typeof x === 'boolean') return x ? 1 : 0; throw new BotError(`This needs a number, and got ${kind(x)}.`, line); };
-/** What Python prints for it, near enough for notes. */
-export const say = x => (x === null || x === undefined ? 'None' : x === true ? 'True' : x === false ? 'False' : typeof x === 'number' ? (Number.isNaN(x) ? 'not ready' : String(Number.isInteger(x) ? x : Number(x.toPrecision(10)))) : typeof x === 'string' ? x : Array.isArray(x) ? `[${x.slice(0, 20).map(say).join(', ')}${x.length > 20 ? ', …' : ''}]` : 'a tool');
+/** What Python prints for it, near enough for notes. It stops after 400 values, so lists inside lists inside lists can't take for ever. */
+export const say = (x, left = { n: 400 }) => ((left.n -= 1) < 0 ? '…' : x === null || x === undefined ? 'None' : x === true ? 'True' : x === false ? 'False' : typeof x === 'number' ? (Number.isNaN(x) ? 'not ready' : String(Number.isInteger(x) ? x : Number(x.toPrecision(10)))) : typeof x === 'string' ? x : Array.isArray(x) ? `[${x.slice(0, 20).map(y => say(y, left)).join(', ')}${x.length > 20 ? ', …' : ''}]` : 'a tool');
 const truth = x => (x === null || x === undefined ? false : Array.isArray(x) || typeof x === 'string' ? x.length > 0 : typeof x === 'number' ? x !== 0 : typeof x === 'boolean' ? x : true);
 const zero = line => { throw new BotError('This divides by zero.', line); };
 const pymod = (a, b) => { const r = a % b; return r === 0 ? 0 : (b < 0) !== (r < 0) ? r + b : r; };
 function pyfloor(a, b) { let m = a % b, d = (a - m) / b; if (m !== 0 && (b < 0) !== (m < 0)) d -= 1; if (d === 0) return 0; const f = Math.floor(d); m = f; return d - f > 0.5 ? m + 1 : m; }   // CPython's float_divmod
 const MATH = { '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, '/': (a, b, l) => (b === 0 ? zero(l) : a / b), '//': (a, b, l) => (b === 0 ? zero(l) : pyfloor(a, b)), '%': (a, b, l) => (b === 0 ? zero(l) : pymod(a, b)),
   '**': (a, b, l) => { if (a === 0 && b < 0) return zero(l); if (a < 0 && !Number.isInteger(b)) throw new BotError('A negative number has no root here.', l); if (Number.isNaN(a) || Number.isNaN(b)) return b === 0 || a === 1 ? 1 : NaN; return a ** b; } };
-const same = (a, b) => {
+const same = (a, b, line, tick) => {
   const x = typeof a === 'boolean' ? Number(a) : a ?? null, y = typeof b === 'boolean' ? Number(b) : b ?? null;
-  if (Array.isArray(x) && Array.isArray(y)) return x === y || (x.length === y.length && x.every((v, i) => v === y[i] || same(v, y[i])));
+  if (Array.isArray(x) && Array.isArray(y)) { if (x === y) return true; tick(line); return x.length === y.length && x.every((v, i) => v === y[i] || same(v, y[i], line, tick)); }
   return x === y;
 };
 const order = (a, b, line, f) => { if (typeof a === 'string' && typeof b === 'string') return f(a, b); return f(num(a, line), num(b, line)); };
 const TESTS = { '<': (a, b, l) => order(a, b, l, (x, y) => x < y), '>': (a, b, l) => order(a, b, l, (x, y) => x > y), '<=': (a, b, l) => order(a, b, l, (x, y) => x <= y), '>=': (a, b, l) => order(a, b, l, (x, y) => x >= y),
-  '==': same, '!=': (a, b) => !same(a, b), is: (a, b) => (a ?? null) === b, 'is not': (a, b) => (a ?? null) !== b };
+  '==': same, '!=': (a, b, l, tick) => !same(a, b, l, tick), is: (a, b) => (a ?? null) === b, 'is not': (a, b) => (a ?? null) !== b };
 
 /** Half to even, on the number's exact decimal value, as Python rounds. */
 export function pyround(x, n = 0) {
@@ -256,6 +256,23 @@ export function compile(src, { builtins = {}, setAttr = null, steps = 40e6, cell
   const listOf = (x, line) => { if (Array.isArray(x)) return x; if (typeof x === 'number') throw new BotError('This is one number, not a list. For earlier days use ctx.ago(1).close or ctx.window("close", 20).', line); throw new BotError(`This needs a list, and got ${kind(x)}.`, line); };
   const known = S => [...(S ? S.keys() : []), ...G.keys()];
 
+  const maths = (o, line) => {
+    const op = MATH[o];
+    return (x, y) => {
+      if (o === '+' && typeof x === 'string' && typeof y === 'string') { if (x.length + y.length > MAX_TEXT) throw new BotError('That text is too long.', line); grow(1, line); return x + y; }
+      if (typeof x === 'string' || typeof y === 'string') throw new BotError(o === '+' ? 'Text and numbers can’t be added. To write both, use log(a, b).' : 'Text can’t be used in a sum.', line);
+      const p = num(x, line), q = num(y, line), r = op(p, q, line);
+      if ((Math.abs(r) === Infinity && Number.isFinite(p) && Number.isFinite(q)) || (Math.abs(r) > 9007199254740991 && o !== '/' && Number.isInteger(p) && Number.isInteger(q))) throw new BotError('That number is too large.', line);
+      return r;
+    };
+  };
+  const attrOf = (o, k, line) => {
+    if (o !== null && typeof o === 'object' && !Array.isArray(o) && own(o, k)) return o[k];
+    if (Array.isArray(o)) throw new BotError(`A list has no ".${k}" here. It has .append(x) and .pop().`, line);
+    if (o === null || o === undefined) throw new BotError(`This is None, so it has no ".${k}". On the first days there is no earlier day: test for it first.`, line);
+    throw new BotError(typeof o === 'object' ? `There is no ".${k}" here.${didYouMean(k, Object.keys(o))}` : `${kind(o)[0].toUpperCase()}${kind(o).slice(1)} has no ".${k}".`, line);
+  };
+
   const E = (n, S) => {
     const { line } = n;
     switch (n.k) {
@@ -266,21 +283,14 @@ export function compile(src, { builtins = {}, setAttr = null, steps = 40e6, cell
         return () => { const v = G.get(k); if (v === undefined) throw new BotError(own(ELSEWHERE, k) ? `There is no "${k}" here. Use ${ELSEWHERE[k]}.` : `I don’t know "${k}".${didYouMean(k, known(S))}`, line); return v; };
       }
       case 'math': {
-        const a = E(n.a, S), b = E(n.b, S), { o } = n, op = MATH[o];
-        return f => {
-          tick(line); const x = a(f), y = b(f);
-          if (o === '+' && typeof x === 'string' && typeof y === 'string') { if (x.length + y.length > MAX_TEXT) throw new BotError('That text is too long.', line); grow(1, line); return x + y; }
-          if (typeof x === 'string' || typeof y === 'string') throw new BotError(o === '+' ? 'Text and numbers can’t be added. To write both, use log(a, b).' : 'Text can’t be used in a sum.', line);
-          const p = num(x, line), q = num(y, line), r = op(p, q, line);
-          if ((Math.abs(r) === Infinity && Number.isFinite(p) && Number.isFinite(q)) || (Math.abs(r) > 9007199254740991 && o !== '/' && Number.isInteger(p) && Number.isInteger(q))) throw new BotError('That number is too large.', line);
-          return r;
-        };
+        const a = E(n.a, S), b = E(n.b, S), work = maths(n.o, line);
+        return f => { tick(line); return work(a(f), b(f)); };
       }
       case 'sign': { const a = E(n.a, S), neg = n.o === '-'; return f => { const x = num(a(f), line); return neg ? (x === 0 ? 0 : -x) : x; }; }
       case 'compare': {
         const a = E(n.a, S), rest = n.rest.map(([o, b]) => [TESTS[o], E(b, S)]);
-        if (rest.length === 1) { const [t, b] = rest[0]; return f => t(a(f), b(f), line); }
-        return f => { let x = a(f); for (const [t, b] of rest) { const y = b(f); if (!t(x, y, line)) return false; x = y; } return true; };
+        if (rest.length === 1) { const [t, b] = rest[0]; return f => t(a(f), b(f), line, tick); }
+        return f => { let x = a(f); for (const [t, b] of rest) { const y = b(f); if (!t(x, y, line, tick)) return false; x = y; } return true; };
       }
       case 'and': { const a = E(n.a, S), b = E(n.b, S); return f => { const x = a(f); return truth(x) ? b(f) : x; }; }
       case 'or': { const a = E(n.a, S), b = E(n.b, S); return f => { const x = a(f); return truth(x) ? x : b(f); }; }
@@ -288,17 +298,15 @@ export function compile(src, { builtins = {}, setAttr = null, steps = 40e6, cell
       case 'pick': { const c = E(n.c, S), a = E(n.a, S), b = E(n.b, S); return f => (truth(c(f)) ? a(f) : b(f)); }
       case 'list': { const a = n.a.map(x => E(x, S)); return f => { grow(a.length + 1, line); return a.map(x => x(f)); }; }
       case 'attr': {
-        const a = E(n.a, S), { n: k } = n;
+        const a = E(n.a, S), { n: k, called } = n;
         return f => {
           const o = a(f);
           if (Array.isArray(o)) {
+            if (!called) grow(10, line);                       // kept instead of called: each one takes room of its own
             if (k === 'append') return (...v) => { if (v.length !== 1) throw new BotError('append() takes one value.', line); grow(1, line); o.push(v[0]); return null; };
             if (k === 'pop') return (...v) => { if (v.length > 1) throw new BotError('pop() takes at most one value.', line); if (!o.length) throw new BotError('There is nothing left in this list.', line); return o.splice(v.length ? placeOf(o, v[0], line) : o.length - 1, 1)[0]; };
-            throw new BotError(`A list has no ".${k}" here. It has .append(x) and .pop().`, line);
           }
-          if (o !== null && typeof o === 'object' && own(o, k)) return o[k];
-          if (o === null || o === undefined) throw new BotError(`This is None, so it has no ".${k}". On the first days there is no earlier day: test for it first.`, line);
-          throw new BotError(typeof o === 'object' ? `There is no ".${k}" here.${didYouMean(k, Object.keys(o))}` : `${kind(o)[0].toUpperCase()}${kind(o).slice(1)} has no ".${k}".`, line);
+          return attrOf(o, k, line);
         };
       }
       case 'place': { const a = E(n.a, S), x = E(n.x, S); return f => { const l = listOf(a(f), line); return l[placeOf(l, x(f), line)]; }; }
@@ -341,9 +349,12 @@ export function compile(src, { builtins = {}, setAttr = null, steps = 40e6, cell
       case 'store': {
         const v = E(n.v, S), { a } = n;
         if (a.k === 'name') { const set = put(a.n, S); return f => { set(f, v(f)); }; }
-        const o = E(a.a, S);
-        if (a.k === 'attr') return f => { const x = v(f); if (!setAttr) throw new BotError('I can’t store a value in that.', line); const to = o(f); try { setAttr(to, a.n, x); } catch (e) { if (e instanceof BotError && !e.line) e.line = line; throw e; } };
-        const x = E(a.x, S); return f => { const y = v(f), l = listOf(o(f), line); l[placeOf(l, x(f), line)] = y; };
+        const o = E(a.a, S), work = n.o && maths(n.o, line);
+        const keep = (to, x) => { if (!setAttr) throw new BotError('I can’t store a value in that.', line); try { setAttr(to, a.n, x); } catch (e) { if (e instanceof BotError && !e.line) e.line = line; throw e; } };
+        if (a.k === 'attr') return work ? f => { tick(line); const to = o(f), x = attrOf(to, a.n, line); keep(to, work(x, v(f))); } : f => { const x = v(f); keep(o(f), x); };
+        const x = E(a.x, S);
+        if (work) return f => { tick(line); const l = listOf(o(f), line), at = x(f), y = work(l[placeOf(l, at, line)], v(f)); l[placeOf(l, at, line)] = y; };   // the place is worked out once, as in Python
+        return f => { const y = v(f), l = listOf(o(f), line); l[placeOf(l, x(f), line)] = y; };
       }
       case 'def': {
         const L = new Map(); for (const k of [...n.ps, ...namesIn(n.b, new Set())]) if (!L.has(k)) L.set(k, L.size);

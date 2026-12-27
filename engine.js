@@ -12,7 +12,7 @@
  */
 import { BotError, asBotError, compile, didYouMean, num, pyround, pysum, say } from './lang.js';
 
-export const CASH = 10000, BORROW = 0.08, KEEP = 0.05, MAX_LEVERAGE = 10, MAX_LOG = 300, MAX_WINDOW = 500, FIELDS = ['open', 'high', 'low', 'close', 'volume'];
+export const CASH = 10000, BORROW = 0.08, KEEP = 0.05, MAX_LEVERAGE = 10, MAX_LOG = 300, MAX_WINDOW = 500, MAX_TOOLS = 100000, FIELDS = ['open', 'high', 'low', 'close', 'volume'];
 const DAY = 86400000, BARE = 1e-9;
 
 const count = (name, a, lo, hi = lo) => { if (a.length < lo || a.length > hi) throw new BotError(`${name}() takes ${lo === hi ? lo : `${lo} to ${hi}`} ${hi === 1 ? 'value' : 'values'}, and got ${a.length}.`); };
@@ -64,7 +64,7 @@ function plainOnes(rnd, note) {
     int: one('int', x => { if (!Number.isFinite(x)) throw new BotError('This value isn’t ready yet, so it can’t be made whole.'); return Math.trunc(x) + 0; }),
     range: (...a) => { count('range', a, 1, 3); const v = a.map(x => num(x)); if (!v.every(Number.isInteger)) throw new BotError('range() needs whole numbers.'); const [s, e, by] = v.length === 1 ? [0, v[0], 1] : [v[0], v[1], v[2] ?? 1]; if (by === 0) throw new BotError('range() can’t step by 0.'); const n = Math.max(0, Math.ceil((e - s) / by)); if (n > 100000) throw new BotError('range() goes up to 100,000 here.'); return Array.from({ length: n }, (_, i) => s + i * by); },
     sqrt: one('sqrt', x => { if (x < 0) throw new BotError('A negative number has no root here.'); return Math.sqrt(x); }), ln: one('ln', x => { if (x <= 0) throw new BotError('ln() needs a number above 0.'); return Math.log(x); }), exp: one('exp', x => { const r = Math.exp(x); if (r === Infinity && x !== Infinity) throw new BotError('That number is too large.'); return r; }),
-    random: (...a) => { count('random', a, 0); return rnd(); }, log: (...a) => { note(a.map(say).join(' ').slice(0, 300)); return null; },
+    random: (...a) => { count('random', a, 0); return rnd(); }, log: (...a) => { note(a.map(x => say(x)).join(' ').slice(0, 300)); return null; },
   };
 }
 /** mulberry32: the same luck for the same seed in every browser. */
@@ -77,7 +77,8 @@ export function runBot(src, bars, { cost = 0.001, seed = 1, cash: start = CASH, 
     let i = 0, cash = start, shares = 0, paid = 0, entryBar = 0, order = null, forced = false, owedFrom = start, lastProfit = null, inSetup = true, leverage = 1, over = null, dropped = 0, loans = 0, fees = 0;
     const trades = [], trips = [], log = [], worth = new Float64Array(bars.length), share = new Float64Array(bars.length), user = new Set();
     const note = text => { if (log.length < MAX_LOG) log.push({ d: inSetup ? null : bars[i].d, text }); else dropped += 1; };
-    const lib = Object.fromEntries(Object.entries(TOOLS).map(([k, v]) => [k, v[2]]));
+    let made = 0;                                                      // a tool holds up to 500 values, so they are counted
+    const lib = Object.fromEntries(Object.entries(TOOLS).map(([k, v]) => [k, (...a) => { made += 1; if (made > MAX_TOOLS) throw new BotError(`Stopped: this makes too many tools. Make ${k}() once, in setup, and keep it on ctx.`); return v[2](...a); }]));
     const ctx = Object.create(null), seen = new Map();
     const barAt = k => { let b = seen.get(k); if (!b) { const x = bars[k]; b = tool({ open: x.o, high: x.h, low: x.l, close: x.c, volume: x.v || 0, date: x.d }); seen.set(k, b); if (seen.size > 600) seen.delete(seen.keys().next().value); } return b; };
     const amount = (name, a, whole) => { count(name, a, 0, 1); if (inSetup) throw new BotError(`${name}() belongs in on_bar, not in setup.`); if (!a.length) return whole; const x = num(a[0]); if (!Number.isFinite(x)) throw new BotError(`${name}() got a value that isn’t ready yet. Early on, an average has no value: test it first.`); if (x < 0) throw new BotError(`${name}() can’t take a negative amount.`); return x; };

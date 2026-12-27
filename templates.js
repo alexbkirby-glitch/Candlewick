@@ -42,7 +42,7 @@ def setup(ctx):
 def on_bar(ctx):
     if ctx.month != ctx.last_month:
         ctx.last_month = ctx.month
-        if ctx.cash >= AMOUNT:
+        if ctx.cash > 1:    # the last sum may be a little smaller
             ctx.buy(AMOUNT / ctx.equity)
 `),
   T('cross', 'Moving average crossover', 'In while the short average is above the long one. Late by design: averages follow, they don’t lead.', `
